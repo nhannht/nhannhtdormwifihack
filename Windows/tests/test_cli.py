@@ -77,14 +77,16 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("--verbose", launcher)
 
     def test_a_path_with_a_space_is_quoted_and_vbs_quotes_are_doubled(self):
+        executable = Path("C:/Program Files/Dorm WiFi/dormwifi.cmd")
         launcher = cli.launcher_contents(
-            Path("C:/Program Files/Dorm WiFi/dormwifi.cmd"),
+            executable,
             ["run"],
             Path("C:/Users/me/AppData/Roaming/nhannhtdormwifihack/watch.vbs"),
         )
-        self.assertIn(
-            '"""C:/Program Files/Dorm WiFi/dormwifi.cmd"" run"', launcher
-        )
+        # `Path` prints the platform's separator, so the expected line is built
+        # from the same object instead of naming one: this assertion used to say
+        # `C:/...` and failed on the only platform the launcher runs on.
+        self.assertIn(f'"""{executable}"" run"', launcher)
 
     def test_a_normal_terminal_installs_through_the_startup_folder(self):
         options = cli.parse(["install"])
