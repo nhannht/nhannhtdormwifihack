@@ -142,7 +142,7 @@ class SessionScheduler:
                 unreachable_in_a_row = 0
                 continue
 
-            state, info = self._current_session()
+            state, info, why = self._current_session()
 
             if state == "active":
                 unreachable_in_a_row = 0
@@ -187,7 +187,7 @@ class SessionScheduler:
 
                 if unreachable_in_a_row < self.UNREACHABLE_BEFORE_REJOINING:
                     self.log.info(
-                        f"Router did not answer ({info}). Looking again, {unreachable_in_a_row} "
+                        f"Router did not answer ({why}). Looking again, {unreachable_in_a_row} "
                         f"of {self.UNREACHABLE_BEFORE_REJOINING}."
                     )
                     self._sleep(self._check_delay)
@@ -220,7 +220,7 @@ class SessionScheduler:
                     f"The router has ignored {unreachable_in_a_row} checks in a row, so this "
                     f"machine is probably not on {self._hotspot_name}."
                 )
-                self._report(WRONG_NETWORK, detail=info)
+                self._report(WRONG_NETWORK, detail=why)
                 self._wifi.join_configured_network()
                 self._offline_since = None
                 unreachable_in_a_row = 0
@@ -383,29 +383,38 @@ class SessionScheduler:
 
             self._sleep(RETRY_EVERY_SECONDS)
 
-    def _current_session(self) -> tuple[str, str | session_probe.SessionInfo | None]:
-        """What the router says about the session, reduced to what the loop needs."""
+    def _current_session(
+        self,
+    ) -> tuple[str, session_probe.SessionInfo | None, str]:
+        """What the router says about the session, reduced to what the loop needs.
+
+        Three parts rather than two: the session, if there is one, and the reason
+        the router gave, if it did not answer. Carrying them in one slot meant
+        every reader of the session had to prove it was not a string first.
+        """
         # Resolved every time. Switching networks changes which router the portal
         # is on, and one settings file has to work on all of them.
         active = self.settings.resolving_gateway()
         if not active.gateway_ip:
-            return ("unreachable", "this machine has no network at all")
+            return ("unreachable", None, "this machine has no network at all")
 
         self._status.router_ip = active.gateway_ip
 
-        answer = session_probe.status(active.gateway_ip, PortalClient(gateway_ip=active.gateway_ip))
+        answer = session_probe.status(
+            active.gateway_ip, PortalClient(gateway_ip=active.gateway_ip)
+        )
         if answer.kind == "active":
-            return ("active", answer.info)
+            return ("active", answer.info, "")
         if answer.kind == "expired":
-            return ("signedOut", None)
+            return ("signedOut", None, "")
         if answer.kind == "unknown":
             # The router answered but named no session. That is what it serves at
             # the moment a session lapses, so this is a sign-out, not a lost
             # router. Reading it as unreachable meant rejoining the wireless
             # network at every session boundary, which costs about eight seconds
             # and a dropped link for no reason at all.
-            return ("signedOut", None)
-        return ("unreachable", answer.why)
+            return ("signedOut", None, "")
+        return ("unreachable", None, answer.why)
 
     def _sign_in(self) -> LoginResult:
         active = self.settings.resolving_gateway_waiting_up_to(10)
