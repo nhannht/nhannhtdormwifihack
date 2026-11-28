@@ -168,7 +168,9 @@ def command_status(options: argparse.Namespace) -> int:
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         internet = pool.submit(has_internet, 2.0)
-        session = pool.submit(session_probe.status, settings.gateway_ip, PortalClient())
+        session = pool.submit(
+            session_probe.status, settings.gateway_ip, PortalClient(gateway_ip=settings.gateway_ip)
+        )
         online = internet.result()
         answer = session.result()
 
@@ -208,7 +210,7 @@ def command_discover(options: argparse.Namespace) -> int:
         raise SettingsProblem("This machine has no network connection at all.")
 
     console = Console
-    client = PortalClient()
+    client = PortalClient(gateway_ip=settings.gateway_ip)
     try:
         engine = LoginEngine(settings, ActivityLog())
         # The page only: resolving the portal is the step being diagnosed.
@@ -239,7 +241,7 @@ def command_logout(options: argparse.Namespace) -> int:
     )
 
     try:
-        response = PortalClient().get(target, timeout=5)
+        response = PortalClient(gateway_ip=settings.gateway_ip).get(target, timeout=5)
     except Exception as error:  # noqa: BLE001 - reported, then a failed exit code
         Console.line(f"Could not reach {target}: {error_text.short(error)}")
         return 1

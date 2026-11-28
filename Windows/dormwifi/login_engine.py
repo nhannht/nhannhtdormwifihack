@@ -128,7 +128,7 @@ class LoginEngine:
         same non-answering state with no way back in. ``logout`` is a separate
         command for when the user actually wants to leave.
         """
-        client = client or PortalClient()
+        client = client or PortalClient(gateway_ip=self.settings.gateway_ip)
 
         answer = session_probe.status(self.settings.gateway_ip, client)
         if answer.kind == "active":
@@ -191,7 +191,7 @@ class LoginEngine:
 
     def sign_out(self, client: PortalClient | None = None) -> None:
         """End the current session, so a fresh one can be started."""
-        client = client or PortalClient()
+        client = client or PortalClient(gateway_ip=self.settings.gateway_ip)
         target = (
             self.settings.logout_url
             if self.settings.logout_url

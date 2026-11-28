@@ -10,14 +10,20 @@ system Python; the window needs Tkinter, which comes with it.
 
 from __future__ import annotations
 
+import functools
 import http.client
+import ipaddress
 import json
+import socket
 import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from http.cookiejar import CookieJar
+from typing import Any
+
+from . import router_dns
 
 # Sent on every request. The portal serves different content to clients it does
 # not recognise as a desktop browser.
@@ -68,8 +74,12 @@ class _AcceptEveryStatus(urllib.request.HTTPDefaultErrorHandler):
     did not answer" forever. That is exactly what this hotspot does.
     """
 
-    def http_error_default(self, request, response, code, msg, headers):
-        return response
+    def http_error_default(self, req, fp, code, msg, hdrs) -> Any:
+        # `Any` rather than the `HTTPError` typeshed declares, because that is
+        # the one thing this override must not do: the real handler raises, and
+        # the point of replacing it is to hand the response back so the caller
+        # can read the status code and the body.
+        return fp
 
 
 class _GatewayTrust(urllib.request.HTTPSHandler):
@@ -81,29 +91,125 @@ class _GatewayTrust(urllib.request.HTTPSHandler):
     so a certificate problem out on the internet still fails the way it should.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, resolve=None) -> None:
         super().__init__()
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-        self._insecure = context
+        self._resolve = resolve
+        # `HTTPSHandler` builds its own context in `__init__` and keeps it in a
+        # private attribute, so take it once here rather than reaching for it on
+        # every request. The fallback is the same default context it would have
+        # built.
+        self._secure: ssl.SSLContext = getattr(self, "_context", None) or ssl.create_default_context()
+
+        insecure = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        insecure.check_hostname = False
+        insecure.verify_mode = ssl.CERT_NONE
+        self._insecure = insecure
 
     def https_open(self, req):
+        connection = functools.partial(_ResolvedHTTPSConnection, resolve=self._resolve)
         host = urllib.parse.urlsplit(req.full_url).hostname or ""
-        if is_private_host(host):
-            return self.do_open(http.client.HTTPSConnection, req, context=self._insecure)
-        return self.do_open(http.client.HTTPSConnection, req)
+        # `context` only. `check_hostname` was a parameter of HTTPSConnection up
+        # to 3.13 and is gone in 3.14, where the handler bakes it into the
+        # context instead — and the context already carries this handler's
+        # choice either way.
+        context = self._insecure if is_private_host(host) else self._secure
+        return self.do_open(connection, req, context=context)
+
+
+class _RouterResolved(urllib.request.HTTPHandler):
+    """Plain HTTP, with the router asked where a name is before the system is.
+
+    Every host in the sign-in sequence is on this network, so the router is the
+    resolver that actually knows. See :mod:`dormwifi.router_dns` for why the
+    system resolver cannot be trusted with that question.
+    """
+
+    def __init__(self, resolve=None) -> None:
+        super().__init__()
+        self._resolve = resolve
+
+    def http_open(self, req):
+        return self.do_open(
+            functools.partial(_ResolvedHTTPConnection, resolve=self._resolve), req
+        )
+
+
+#: ``socket.create_connection``'s own "nothing was passed" marker, which has to
+#: be handed through untouched: None means "wait forever", which is not the
+#: same thing. Read with ``getattr`` because it is private.
+_NO_TIMEOUT_GIVEN = getattr(socket, "_GLOBAL_DEFAULT_TIMEOUT", None)
+
+
+class _RouterFirst:
+    """``socket.create_connection``, with the router asked where a name is.
+
+    This is handed to ``http.client`` as the connection's ``_create_connection``,
+    so it sees the host the request was addressed to and nothing else changes:
+    the ``Host`` header, the cookies and the certificate's name all stay the
+    name, and only the address the socket goes to is different.
+
+    The router's answer is abandoned if a connection to it fails, and the system
+    resolver is then asked, so a router that answers nonsense costs one failed
+    connect rather than the whole sign-in.
+    """
+
+    def __init__(self, resolve) -> None:
+        self._resolve = resolve
+
+    def __call__(self, address, timeout=_NO_TIMEOUT_GIVEN, source_address=None):
+        host, port = address[0], address[1]
+        found = None if _is_address(host) else self._resolve(host)
+        if found:
+            try:
+                return socket.create_connection((found, port), timeout, source_address)
+            except OSError:
+                pass
+        return socket.create_connection(address, timeout, source_address)
+
+
+class _ResolvedHTTPConnection(http.client.HTTPConnection):
+    """An HTTP connection that asks the router where a name is."""
+
+    def __init__(self, host, port=None, resolve=None, **options) -> None:
+        super().__init__(host, port, **options)
+        if resolve is not None:
+            self._create_connection = _RouterFirst(resolve)
+
+
+class _ResolvedHTTPSConnection(http.client.HTTPSConnection):
+    """The same for TLS, where the certificate's name must stay the name."""
+
+    def __init__(self, host, port=None, resolve=None, **options) -> None:
+        super().__init__(host, port, **options)
+        if resolve is not None:
+            self._create_connection = _RouterFirst(resolve)
+
+
+def _is_address(host: str) -> bool:
+    """Whether ``host`` is already an address, and needs no resolver at all."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
 
 
 class PortalClient:
-    """One browsing session's worth of HTTP."""
+    """One browsing session's worth of HTTP.
 
-    def __init__(self, timeout: float = 20.0) -> None:
+    ``gateway_ip`` is the router the sign-in is being done through. Given it,
+    names are resolved by asking that router, which is what keeps the portal's
+    name working while a VPN has taken over this machine's DNS.
+    """
+
+    def __init__(self, timeout: float = 20.0, gateway_ip: str = "") -> None:
         self._timeout = timeout
         self._cookies = CookieJar()
+        resolve = router_dns.Resolver(gateway_ip) if gateway_ip else None
         self._opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(self._cookies),
-            _GatewayTrust(),
+            _RouterResolved(resolve),
+            _GatewayTrust(resolve),
             _AcceptEveryStatus,
         )
         self._headers = {

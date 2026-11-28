@@ -393,7 +393,7 @@ class SessionScheduler:
 
         self._status.router_ip = active.gateway_ip
 
-        answer = session_probe.status(active.gateway_ip, PortalClient())
+        answer = session_probe.status(active.gateway_ip, PortalClient(gateway_ip=active.gateway_ip))
         if answer.kind == "active":
             return ("active", answer.info)
         if answer.kind == "expired":

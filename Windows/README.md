@@ -184,6 +184,27 @@ On hotspots with no portal at all, a `username` and `password` in the settings
 file are the whole story: the app reads the challenge from the router, hashes the
 password against it, and posts. No page, no advert, nothing to approve.
 
+### A VPN that takes over DNS
+
+Tailscale (or any VPN with a resolver of its own) points Windows at a DNS server
+that is not the router. While the hotspot is signed out that server has nowhere
+to forward to — the only way out is the walled garden the sign-in is meant to
+open — so `v1.awingconnect.vn` stops resolving and the sign-in dies at step 2
+with `that name does not resolve`, eleven seconds at a time, while step 1 (which
+talks to the router by address) keeps working:
+
+```text
+Step 1 of 3: asking the router for its login page
+Router issued a CHAP challenge
+Step 2 of 3: collecting an account from the portal
+that name does not resolve
+```
+
+The portal's name is now resolved by asking the router, which is the one device
+that knows where its own portal lives, and Windows' resolver is the fallback if
+the router gives no answer at all. So Tailscale can stay connected: nothing to
+configure, and nothing to turn off before signing in.
+
 ### Verified on the real hotspot
 
 On 2026-11-11, this port signed in to `INET - Free WiFi` through Awing Connect:
@@ -215,8 +236,9 @@ golden value the Swift and Linux tests use, the HTML field scraper, the status
 page reader, the order the login steps go out in against a scripted router, the
 settings round trip, the log, the Windows file lock, the route arithmetic, the
 portal client against a loopback HTTP server (redirects, cookies, form encoding),
-the `netsh` parsers, the Tkinter window's wiring, the tray commands and the
-single-instance launcher path.
+the DNS query and its replies against a loopback DNS server, the `netsh` parsers,
+the Tkinter window's wiring, the tray commands and the single-instance launcher
+path.
 
 ## Licence
 

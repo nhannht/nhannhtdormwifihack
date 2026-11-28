@@ -7,10 +7,15 @@ network.
 from __future__ import annotations
 
 import http.server
+import socket
 import threading
 import unittest
 
-from dormwifi.portal_client import PortalClient, PortalResponse
+from dormwifi.portal_client import (
+    PortalClient,
+    PortalResponse,
+    _ResolvedHTTPConnection,
+)
 
 LOGIN_PAGE = (
     '<html><body><form>'
@@ -25,10 +30,12 @@ class _Router(http.server.BaseHTTPRequestHandler):
 
     seen: list[str] = []
     cookies_seen: list[str] = []
+    hosts: list[str] = []
 
     def do_GET(self):  # noqa: N802 - interface method
         type(self).seen.append(self.path)
         type(self).cookies_seen.append(self.headers.get("Cookie", ""))
+        type(self).hosts.append(self.headers.get("Host", ""))
 
         if self.path.startswith("/status"):
             # What this hotspot really does when a session has lapsed.
@@ -139,6 +146,96 @@ class ClientTests(unittest.TestCase):
     def test_the_response_body_is_text_even_when_the_bytes_are_not(self):
         response = PortalResponse(status_code=200, final_url="http://x.test/", data=b"\xff\xfe")
         self.assertIsInstance(response.body, str)
+
+
+class RouterResolutionTests(unittest.TestCase):
+    """A VPN that owns this machine's DNS must not stop the portal being reached.
+
+    Tailscale's MagicDNS points the system resolver at itself, and while the
+    hotspot is signed out that resolver has nowhere to forward to, so the
+    portal's name stops resolving and the sign-in dies at step 2. The router is
+    asked instead, and the name is still the name on the wire: the ``Host``
+    header and any certificate keep it, only the address the socket goes to is
+    the router's answer.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        _Router.seen = []
+        _Router.cookies_seen = []
+        _Router.hosts = []
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Router)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.port = cls.server.server_port
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+
+    def _name_the_system_cannot_resolve(self) -> str:
+        """A name this machine's resolver will not answer for.
+
+        ``.invalid`` is reserved by RFC 6761 and has no address, so the failure
+        that started this is reproducible on any machine that is not behind a
+        DNS server answering for everything.
+        """
+        name = "portal.dorm.test.invalid"
+        try:
+            socket.getaddrinfo(name, 80)
+        except socket.gaierror:
+            return name
+        self.skipTest(
+            "this network's DNS answers every name (a captive portal), so a name cannot be "
+            "made to fail here"
+        )
+
+    def test_a_name_the_system_resolver_lost_is_still_fetched(self):
+        name = self._name_the_system_cannot_resolve()
+        asked: list[str] = []
+
+        def resolve(host: str) -> str:
+            asked.append(host)
+            return "127.0.0.1"
+
+        connection = _ResolvedHTTPConnection(name, self.port, resolve=resolve)
+        connection.request("GET", "/login")
+        response = connection.getresponse()
+        body = response.read().decode("utf-8")
+        connection.close()
+
+        self.assertEqual(response.status, 200)
+        self.assertIn("chap-id", body)
+        self.assertEqual(asked, [name])
+        self.assertEqual(_Router.hosts[-1], f"{name}:{self.port}")
+
+    def test_an_address_is_never_asked_of_the_router(self):
+        # The router and every address in the sequence are already addresses.
+        # Asking about them would add a DNS round trip to a request that never
+        # needed one.
+        def resolve(host: str) -> str:
+            raise AssertionError(f"the router was asked about {host}")
+
+        connection = _ResolvedHTTPConnection("127.0.0.1", self.port, resolve=resolve)
+        connection.request("GET", "/login")
+        self.assertEqual(connection.getresponse().status, 200)
+        connection.close()
+
+    def test_an_answer_that_does_not_connect_falls_back_to_the_system(self):
+        # A router that hands out nonsense costs one failed connect, not the
+        # whole sign-in.
+        connection = _ResolvedHTTPConnection(
+            "localhost", self.port, timeout=0.3, resolve=lambda host: "192.0.2.1"
+        )
+        connection.request("GET", "/login")
+        self.assertEqual(connection.getresponse().status, 200)
+        connection.close()
+
+    def test_a_bogus_gateway_does_not_slow_down_an_address(self):
+        # The watcher passes the router into every client it builds, including
+        # the ones that only ever talk to it by address.
+        response = PortalClient(gateway_ip="192.0.2.1").get(f"http://127.0.0.1:{self.port}/login")
+        self.assertEqual(response.status_code, 200)
 
 
 if __name__ == "__main__":

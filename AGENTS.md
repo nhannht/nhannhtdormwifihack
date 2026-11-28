@@ -68,6 +68,13 @@ trusting any of it; the portal is a third party's.
   hides the entry), and make `StartupWMClass` match the window's real WM_CLASS
   from `xprop`: for `python3 -m package` that is `__main__.py` until
   `GLib.set_prgname` is called, and a mismatch puts two icons in the dock.
+- **Blaming the hotspot for a name that does not resolve** — `that name does
+  not resolve` at step 2 while step 1 (an address) works is this machine's
+  resolver, not the portal. Tailscale's MagicDNS points Windows at
+  `100.100.100.100`, which has nowhere to forward while the hotspot is signed
+  out. Ask the router instead (`Windows/dormwifi/router_dns.py`); the Linux and
+  Android ports still trust the system resolver.
+
 - **Calling a sign-in fixed** — the evidence is `Logged in.` in the log *and* a
   204 from the connectivity check, in the same run. A session someone else opened
   proves nothing.
