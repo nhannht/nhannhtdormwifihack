@@ -8,6 +8,7 @@ import os
 import signal
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from . import __version__, error_text, session_probe
@@ -72,7 +73,7 @@ class Console:
         print(text, flush=True)
 
     @staticmethod
-    def attach(log: ActivityLog, verbose: bool) -> callable:
+    def attach(log: ActivityLog, verbose: bool) -> Callable[[], None]:
         def printer(entry: LogEntry) -> None:
             if verbose or entry.level != "info":
                 Console.progress(_render(entry))
@@ -748,6 +749,38 @@ def _start_window_and_follow(options: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         pass
     return 0
+
+
+def _follow(path: Path) -> None:
+    """Print the log file as it grows, the way `tail -f` does."""
+    # Start at the end, so an old session's lines are not replayed as if they
+    # were happening now.
+    try:
+        offset = path.stat().st_size
+    except OSError:
+        offset = 0
+
+    while True:
+        time.sleep(0.4)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            continue
+        # A file that shrank was truncated by a new run, so start over.
+        if size < offset:
+            offset = 0
+        if size == offset:
+            continue
+        try:
+            with path.open("rb") as stream:
+                stream.seek(offset)
+                chunk = stream.read()
+        except OSError:
+            continue
+        offset = size
+        for line in chunk.decode("utf-8", "replace").splitlines():
+            if line:
+                Console.progress(line)
 
 
 # MARK: - Shared
