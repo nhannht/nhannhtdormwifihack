@@ -22,6 +22,41 @@ PAGE_WITH_SCRIPT_PORTAL = r"""
 </body></html>
 """
 
+#: What the router serves now, captured 2026-12-03: no form, no inputs, no
+#: `chap-id`, and the whole sign-in handed to the portal in one meta refresh. The
+#: CHAP fields are in the URL, octal-escaped, under the underscore spelling.
+#: Serial, MAC and IP are redacted; the escapes and their lengths are real.
+PAGE_META_REFRESH_STUB = r"""
+<!DOCTYPE html>
+<html lang="vi">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Pragma" content="no-cache">
+    <meta http-equiv="Expires" content="-1">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+    <title>Connecting - iNET</title>
+
+    <meta http-equiv="refresh"
+        content="0; url=http://v1.awingconnect.vn/login?serial=00-00-00-00-00-00&client_mac=60:F6:77:00:00:01&client_ip=192.168.205.10&userurl=http://captive.apple.com/hotspot-detect.html&login_url=http://192.168.200.1/login&chap_id=\375&chap_challenge=\361\315\010\116\042\272\222\302\145\016\150\174\153\342\326\205">
+    </head>
+
+<body>
+</body>
+
+</html>
+"""
+
+PORTAL_URL_IN_STUB = (
+    "http://v1.awingconnect.vn/login?serial=00-00-00-00-00-00"
+    "&client_mac=60:F6:77:00:00:01&client_ip=192.168.205.10"
+    "&userurl=http://captive.apple.com/hotspot-detect.html"
+    "&login_url=http://192.168.200.1/login"
+    "&chap_id=\\375"
+    "&chap_challenge=\\361\\315\\010\\116\\042\\272\\222\\302\\145\\016\\150\\174\\153\\342\\326\\205"
+)
+
 #: A page that names its portal in the form action, so nothing has to be set.
 PAGE_WITH_FORM_ACTION = r"""
 <html><body>
@@ -89,14 +124,49 @@ class InspectTests(unittest.TestCase):
         finding = discover.inspect(page, "192.168.200.1")
         self.assertEqual(finding.candidates, ["http://portal.inet.vn"])
 
+    def test_the_meta_refresh_stub_is_read_as_a_login_page(self):
+        # The failure this covers: the page carries no chap-id and no username,
+        # so every attempt was reported as "not a hotspot login page" while the
+        # challenge sat in the redirect URL the whole time.
+        finding = discover.inspect(PAGE_META_REFRESH_STUB, "192.168.200.1")
+
+        self.assertTrue(finding.looks_like_login_page)
+        self.assertTrue(finding.chap_id)
+        self.assertEqual(finding.challenge_bytes, 16)
+        self.assertIsNone(finding.form_action)
+        self.assertEqual(finding.redirect_url, PORTAL_URL_IN_STUB)
+        self.assertEqual(finding.candidates, ["http://v1.awingconnect.vn"])
+
+    def test_a_stub_that_names_its_portal_needs_no_setting(self):
+        finding = discover.inspect(PAGE_META_REFRESH_STUB, "192.168.200.1")
+        text = "\n".join(discover.render(finding, "192.168.200.1"))
+        self.assertIn("Nothing has to be set", text)
+        self.assertNotIn("portal_fallback_url", text)
+        self.assertIn("present, 16 bytes", text)
+
+    def test_a_redirect_to_the_router_itself_is_not_the_portal(self):
+        page = (
+            '<meta http-equiv="refresh" content="0; url=http://192.168.200.1/login">'
+            '<input id="chap-id" value="\\044">'
+        )
+        finding = discover.inspect(page, "192.168.200.1")
+        self.assertEqual(finding.redirect_url, "http://192.168.200.1/login")
+        self.assertEqual(finding.candidates, [])
+
 
 class LoginPageTests(unittest.TestCase):
     """`discover` must read a page that names no portal — that is its whole job."""
 
     def scripted_client(self, body: str, status: int = 200):
-        from dormwifi.portal_client import PortalResponse
+        from dormwifi.portal_client import PortalClient, PortalResponse
 
-        class Client:
+        class Client(PortalClient):
+            """A real client with its one network call replaced by a fixed page.
+
+            Subclassed rather than duck-typed so the type checker sees the
+            contract the engine actually relies on.
+            """
+
             def get(self, url, headers=None, timeout=None):  # noqa: ARG002
                 return PortalResponse(status_code=status, final_url=url, data=body.encode())
 

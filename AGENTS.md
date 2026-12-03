@@ -22,15 +22,24 @@ app's preferences for the second. Checks: `swift test` for the Swift side,
 
 ## The hotspots this exists for
 
-Verified on `INET - Free WiFi` / `WIFI INET 5G`, 2026-11-06. Re-verify before
-trusting any of it; the portal is a third party's.
+Verified on `INET - Free WiFi` / `WIFI INET 5G`, 2026-11-06, and again on
+2026-12-03 after the splash page changed. Re-verify before trusting any of it;
+the portal is a third party's.
 
 - Router: MikroTik at `192.168.200.1` (a second address, `10.11.0.1`, answers for
   the portal's hostname while the client is captive).
-- Portal: **Awing Connect at `http://v1.awingconnect.vn`**. The router's splash
-  page names no portal at all — its JavaScript assembles the portal URL at run
-  time — so `portal_fallback_url` has to be set by hand and `dormwifi discover`
-  cannot find it.
+- Portal: **Awing Connect at `http://v1.awingconnect.vn`**. Since 2026-12-03 the
+  splash page is a `<meta http-equiv="refresh">` stub with an empty body: its URL
+  carries `serial`, `client_mac`, `client_ip`, `userurl`, `login_url` and — under
+  the underscore spelling, octal-escaped — `chap_id` and `chap_challenge`. There
+  is no form and no `chap-id` input, so `portal_fallback_url` is no longer needed
+  on this network. `/status` now answers `302 /login` instead of a session page.
+- The portal hashes the password itself. Its login form carries
+  `username=inet_15m-15m` and a `password` that is already
+  `MD5(id + password + challenge)`, with no chap fields on the form and nothing
+  in its JavaScript that hashes anything — it gets the challenge from its own
+  URL. Posting that value as-is is what a browser does; hashing it again is
+  rejected as "invalid password".
 - The portal issues a free 15-minute account (`inet_15m-15m`); there is no
   username or password on this network.
 - `/login` stops answering entirely while a session is open. `/status` is the only
@@ -40,6 +49,13 @@ trusting any of it; the portal is a third party's.
   HTTPS to it is reset in curl and in Chromium alike (`ERR_CONNECTION_CLOSED`).
 
 ## Do not repeat
+
+- **Judging the splash page by one HTML shape** — on 2026-12-03 the router
+  replaced its CHAP login form with a meta-refresh stub and every sign-in failed
+  as "not a hotspot login page" for two hours, because the detector looked for
+  `chap-id`/`username` in the body. A page is a login page if it carries the
+  challenge *anywhere*: inputs, a redirect URL, either spelling. Capture the page
+  before believing a theory about why it stopped matching.
 
 - **Diagnosing a captive portal from the pages** — don't build a theory from HTML
   the router serves. Record one real sign-in (`sudo Linux/tools/capture-login.sh`)

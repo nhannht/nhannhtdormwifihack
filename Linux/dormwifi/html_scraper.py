@@ -10,9 +10,17 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from urllib.parse import parse_qsl, urlsplit
 
 _INPUT_TAG = re.compile(r"<input\b[^>]*>", re.IGNORECASE)
 _FORM_TAG = re.compile(r"<form\b[^>]*>", re.IGNORECASE)
+_META_TAG = re.compile(r"<meta\b[^>]*>", re.IGNORECASE)
+_REFRESH_TARGET = re.compile(r"url\s*=\s*(.+)$", re.IGNORECASE | re.DOTALL)
+
+#: The router names the two CHAP fields with a hyphen in a login form and with an
+#: underscore in the query string it hands to the portal. Both are the same field.
+_CHAP_ID_NAMES = ("chap_id", "chap-id")
+_CHAP_CHALLENGE_NAMES = ("chap_challenge", "chap-challenge")
 _ATTRIBUTE = re.compile(
     r"""([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>=`]+))"""
 )
@@ -115,6 +123,46 @@ def form_action(html: str) -> str | None:
         return None
     action = _attributes_in(match.group(0)).get("action")
     return action or None
+
+
+def meta_refresh_url(html: str) -> str | None:
+    """The URL a ``<meta http-equiv="refresh">`` sends the browser to, if any.
+
+    This is how the router's splash page names the portal now. The page has an
+    empty body, no form and no inputs: one meta refresh carries the portal's
+    address *and* the CHAP fields the portal hashes the account password with,
+    so this attribute is the whole sign-in handover.
+
+    Returns the URL exactly as written, escapes and all. The CHAP values are
+    MikroTik octal escapes, and re-encoding or unquoting them here would corrupt
+    the bytes the hash is computed over.
+    """
+    for match in _META_TAG.finditer(html):
+        attributes = _attributes_in(match.group(0))
+        if attributes.get("http-equiv", "").strip().lower() != "refresh":
+            continue
+        content = attributes.get("content", "")
+        target = _REFRESH_TARGET.search(content)
+        if target is None:
+            continue
+        url = target.group(1).strip().strip("'\"")
+        if url:
+            return url
+    return None
+
+
+def challenge_from_url(url: str) -> tuple[str | None, str | None]:
+    """The CHAP fields a redirect URL carries, under either spelling.
+
+    Kept as the escape strings they arrived as, because ``chap.decode`` is what
+    knows how to turn ``\\375`` into the byte 0xFD.
+    """
+    if not url:
+        return None, None
+    query = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+    chap_id = next((value for key, value in query if key in _CHAP_ID_NAMES), None)
+    challenge = next((value for key, value in query if key in _CHAP_CHALLENGE_NAMES), None)
+    return chap_id, challenge
 
 
 def _attributes_in(tag: str) -> dict[str, str]:
