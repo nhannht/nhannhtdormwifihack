@@ -8,6 +8,7 @@ after showing an advert, and this does the same calls directly.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Literal
@@ -16,7 +17,14 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsp
 from . import error_text, session_probe
 from .activity_log import ActivityLog
 from .chap import ParseError, hash_password, plain_md5
-from .html_scraper import form_action, query_items, value_identified_by, value_named
+from .html_scraper import (
+    challenge_from_url,
+    form_action,
+    meta_refresh_url,
+    query_items,
+    value_identified_by,
+    value_named,
+)
 from .network_probe import has_internet
 from .portal_client import PortalClient
 from .settings import Settings
@@ -263,9 +271,24 @@ class LoginEngine:
         return page
 
     def read_challenge(self, page) -> tuple[str | None, str | None]:
-        """The router's CHAP fields, and a line about whether it gave any."""
-        chap_id = value_identified_by("chap-id", page.body)
-        chap_challenge = value_identified_by("chap-challenge", page.body)
+        """The router's CHAP fields, and a line about whether it gave any.
+
+        Two places to look, because the page has two shapes. A login *form*
+        carries them as hidden inputs. The splash page the router serves now has
+        no form at all: it is a meta refresh whose URL carries ``chap_id`` and
+        ``chap_challenge`` for the portal to hash with, so a page read as a
+        login page and found to hold no challenge is read once more for that
+        redirect.
+        """
+        chap_id, chap_challenge = self.challenge_in_inputs(page.body)
+        if chap_id is None or chap_challenge is None:
+            from_redirect_id, from_redirect_challenge = challenge_from_url(
+                meta_refresh_url(page.body) or ""
+            )
+            chap_id = chap_id if chap_id is not None else from_redirect_id
+            chap_challenge = (
+                chap_challenge if chap_challenge is not None else from_redirect_challenge
+            )
 
         if chap_id is not None and chap_challenge is not None:
             self.log.info("Router issued a CHAP challenge")
@@ -273,6 +296,16 @@ class LoginEngine:
             self.log.warning("Router issued no CHAP challenge; will send a plain hash")
 
         return chap_id, chap_challenge
+
+    def challenge_in_inputs(self, html: str) -> tuple[str | None, str | None]:
+        """The CHAP fields as form inputs, under either spelling of each name."""
+        chap_id = value_identified_by("chap-id", html)
+        if chap_id is None:
+            chap_id = value_identified_by("chap_id", html)
+        challenge = value_identified_by("chap-challenge", html)
+        if challenge is None:
+            challenge = value_identified_by("chap_challenge", html)
+        return chap_id, challenge
 
     def gateway_page(self, page) -> GatewayPage:
         """Read the challenge and the portal's address out of that page.
@@ -291,7 +324,11 @@ class LoginEngine:
         # are using a guess from the settings file. If the next step fails, this
         # line is the difference between suspecting the portal and suspecting the
         # address we invented for it.
-        if form_action(page.body) is None:
+        redirect = meta_refresh_url(page.body)
+        named_by_page = form_action(page.body) is not None or (
+            redirect is not None and self._names_another_host(redirect)
+        )
+        if not named_by_page:
             self.log.warning(
                 f"The router at {self.settings.gateway_ip} named no portal, so this is "
                 "falling back to portal_fallback_url. That address has only been confirmed "
@@ -301,9 +338,21 @@ class LoginEngine:
         return GatewayPage(chap_id=chap_id, chap_challenge=chap_challenge, portal_url=portal_url)
 
     def portal_url_from(self, html: str) -> str:
-        """Where to send the browser next, with every hidden field carried along."""
+        """Where to send the browser next, with every hidden field carried along.
+
+        Three sources, best first. A form action is the portal naming itself. A
+        meta refresh on another host is the same statement in the shape this
+        router uses now, and it is taken verbatim: its query string carries the
+        CHAP fields the portal hashes the account password with, so rebuilding
+        it from the page's inputs would drop the one thing the portal needs. The
+        settings file is the last resort, for a page that names no portal at all.
+        """
         action = form_action(html)
         items = query_items(html)
+
+        redirect = meta_refresh_url(html)
+        if redirect and self._names_another_host(redirect):
+            return redirect
 
         if action:
             base = self._resolve(action)
@@ -326,6 +375,11 @@ class LoginEngine:
                 parts.fragment,
             )
         )
+
+    def _names_another_host(self, url: str) -> bool:
+        """Whether this URL is somewhere other than the router, i.e. the portal."""
+        host = urlsplit(url).hostname or ""
+        return bool(host) and host != self.settings.gateway_ip
 
     def _resolve(self, action: str) -> str:
         """Turn the login form's `action` into a URL that can actually be fetched.
@@ -462,7 +516,12 @@ class LoginEngine:
     ) -> LoginResult:
         url = f"http://{self.settings.gateway_ip}/login"
 
-        if gateway.chap_id is not None and gateway.chap_challenge is not None:
+        if _is_chap_hash(credentials.password):
+            # The portal already did it. Hashing again is the one thing that
+            # cannot be right here, and it fails with "invalid password" — a
+            # message that blames the account rather than the code.
+            password = credentials.password
+        elif gateway.chap_id is not None and gateway.chap_challenge is not None:
             try:
                 password = hash_password(
                     credentials.password, gateway.chap_id, gateway.chap_challenge
@@ -517,7 +576,35 @@ class LoginEngine:
 
 
 def _looks_like_login_page(body: str) -> bool:
-    return "chap-id" in body or "username" in body.lower()
+    """Whether this is the router's sign-in page, in either of its shapes.
+
+    A login form says ``chap-id`` or ``username``. The splash page that replaced
+    it says ``chap_id`` and ``chap_challenge``, in a meta refresh URL, with no
+    form and no inputs at all — which is why the underscore spellings are here
+    and why this test is case-insensitive.
+    """
+    lower = body.lower()
+    return any(
+        marker in lower
+        for marker in ("chap-id", "chap_id", "chap-challenge", "chap_challenge", "username")
+    )
+
+
+#: A finished CHAP hash: MD5 is 32 lowercase hex characters.
+_CHAP_HASH = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _is_chap_hash(password: str) -> bool:
+    """Whether the portal has already hashed the password for us.
+
+    The portal now receives the CHAP fields in its own URL and returns a login
+    form whose ``password`` is the finished ``MD5(id + password + challenge)``,
+    with no chap fields on the form and nothing in its JavaScript that could
+    hash anything. Posting that value is what a browser does. Hashing it a
+    second time posts a hash of a hash, and the router answers "invalid
+    password" — which is exactly how this read before the fix.
+    """
+    return bool(_CHAP_HASH.match(password))
 
 
 def _dig(payload: object, *path: str) -> object | None:

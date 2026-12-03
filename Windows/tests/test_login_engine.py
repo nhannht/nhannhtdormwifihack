@@ -6,9 +6,19 @@ import unittest
 from urllib.parse import parse_qs, urlsplit
 
 from dormwifi.activity_log import ActivityLog
-from dormwifi.login_engine import EngineError, LoginEngine
-from dormwifi.portal_client import form_encoded, is_private_host
+from dormwifi.chap import hash_password
+from dormwifi.login_engine import Credentials, EngineError, GatewayPage, LoginEngine
+from dormwifi.portal_client import PortalClient, PortalResponse, form_encoded, is_private_host
 from dormwifi.settings import Settings
+
+#: The router's splash page as it is served now: a meta refresh, no form, no
+#: inputs, and both CHAP fields in the redirect URL under the underscore names.
+META_REFRESH_STUB = r"""
+<html lang="vi"><head><title>Connecting - iNET</title>
+    <meta http-equiv="refresh"
+        content="0; url=http://v1.awingconnect.vn/login?serial=00-00-00-00-00-00&client_mac=60:F6:77:00:00:01&client_ip=192.168.205.10&userurl=http://captive.apple.com/hotspot-detect.html&login_url=http://192.168.200.1/login&chap_id=\375&chap_challenge=\361\315\010\116\042\272\222\302\145\016\150\174\153\342\326\205">
+</head><body></body></html>
+"""
 
 
 def engine(gateway: str = "10.5.50.1", fallback: str = "") -> LoginEngine:
@@ -153,6 +163,108 @@ class PrivateHostTests(unittest.TestCase):
         ):
             with self.subTest(host=host):
                 self.assertFalse(is_private_host(host))
+
+
+class MetaRefreshStubTests(unittest.TestCase):
+    """The splash page the router serves now, and what the engine reads off it."""
+
+    def engine(self) -> LoginEngine:
+        # No portal_fallback_url on purpose: the page names the portal itself, so
+        # nothing has to be configured for this shape to work.
+        return LoginEngine(Settings(gateway_ip="192.168.200.1"), ActivityLog())
+
+    def page(self) -> PortalResponse:
+        return PortalResponse(
+            status_code=200, final_url="http://192.168.200.1/login", data=META_REFRESH_STUB.encode()
+        )
+
+    def test_the_portal_is_taken_from_the_redirect_verbatim(self):
+        url = self.engine().portal_url_from(META_REFRESH_STUB)
+        self.assertTrue(url.startswith("http://v1.awingconnect.vn/login?"))
+        # The query has to survive byte for byte: the portal hashes the account
+        # password with these two values, so re-encoding them breaks the login.
+        self.assertIn("chap_id=\\375", url)
+        self.assertIn("chap_challenge=\\361\\315\\010\\116", url)
+        self.assertIn("client_ip=192.168.205.10", url)
+
+    def test_the_challenge_is_read_from_the_redirect(self):
+        chap_id, challenge = self.engine().read_challenge(self.page())
+        self.assertEqual(chap_id, "\\375")
+        self.assertEqual(
+            challenge,
+            "\\361\\315\\010\\116\\042\\272\\222\\302\\145\\016\\150\\174\\153\\342\\326\\205",
+        )
+
+    def test_the_stub_is_accepted_as_a_login_page(self):
+        # The regression: fetch_login_page judged the page by "chap-id" and
+        # "username", neither of which the stub contains, so a working network
+        # was reported as "not a hotspot login page" on every attempt.
+        class Client(PortalClient):
+            def get(self, url, headers=None, timeout=None):  # noqa: ARG002
+                return PortalResponse(
+                    status_code=200, final_url=url, data=META_REFRESH_STUB.encode()
+                )
+
+        page = self.engine().fetch_login_page(Client())
+        self.assertIn("chap_challenge", page.body)
+
+    def test_a_redirect_back_to_the_router_is_not_taken_as_the_portal(self):
+        html = '<meta http-equiv="refresh" content="0; url=http://192.168.200.1/login">'
+        with self.assertRaises(EngineError):
+            self.engine().portal_url_from(html)
+
+
+class SignInPasswordTests(unittest.TestCase):
+    """Whether to hash the password the portal handed back."""
+
+    class Recorder(PortalClient):
+        """A real client whose POST is captured instead of sent."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.fields: dict[str, str] = {}
+
+        def post_form(self, url, fields, referer, origin, headers=None, timeout=None):  # noqa: ARG002
+            self.fields = dict(fields)
+            return PortalResponse(
+                status_code=200, final_url=url, data=b"<html><title>success</title></html>"
+            )
+
+    def sign_in_with(self, password: str, chap: bool = True) -> dict[str, str]:
+        engine = LoginEngine(Settings(gateway_ip="192.168.200.1"), ActivityLog())
+        gateway = GatewayPage(
+            chap_id="\\044" if chap else None,
+            chap_challenge="\\001\\002" if chap else None,
+            portal_url="",
+        )
+        credentials = Credentials(
+            username="inet_15m-15m",
+            password=password,
+            dst="http://v1.awingconnect.vn/Success",
+            popup="false",
+        )
+        client = self.Recorder()
+        result = engine.sign_in(gateway, credentials, client)
+        self.assertTrue(result.is_connected, result.summary)
+        return client.fields
+
+    def test_a_finished_hash_is_posted_unchanged(self):
+        # What the portal returns now: MD5(id + password + challenge), computed
+        # server-side because the stub handed it both fields. Hashing it again
+        # posts a hash of a hash and the router answers "invalid password".
+        finished = "d892ca004c49f62655bbc3acb79fa1c9"
+        posted = self.sign_in_with(finished)
+        self.assertEqual(posted["password"], finished)
+
+    def test_a_plain_password_is_still_hashed(self):
+        posted = self.sign_in_with("plaintext")
+        self.assertEqual(posted["password"], hash_password("plaintext", "\\044", "\\001\\002"))
+
+    def test_the_account_and_destination_are_posted_as_given(self):
+        posted = self.sign_in_with("plaintext")
+        self.assertEqual(posted["username"], "inet_15m-15m")
+        self.assertEqual(posted["dst"], "http://v1.awingconnect.vn/Success")
+        self.assertEqual(posted["popup"], "false")
 
 
 if __name__ == "__main__":

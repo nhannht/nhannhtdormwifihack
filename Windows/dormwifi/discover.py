@@ -22,7 +22,13 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from . import chap
-from .html_scraper import form_action, inputs_in, value_identified_by
+from .html_scraper import (
+    challenge_from_url,
+    form_action,
+    inputs_in,
+    meta_refresh_url,
+    value_identified_by,
+)
 
 _URL = re.compile(r"https?://[^\s\"'<>()\\]+", re.IGNORECASE)
 
@@ -65,6 +71,9 @@ class Finding:
     chap_id: bool = False
     challenge_bytes: int | None = None
     form_action: str | None = None
+    #: Where a meta refresh sends the browser, when the page has one. This is how
+    #: the router names its portal now, and the URL carries the CHAP fields too.
+    redirect_url: str | None = None
     #: Every URL on the page, as `(url, where it was found)`.
     urls: list[tuple[str, str]] = field(default_factory=list)
     #: URLs on a host other than the gateway, reduced to `scheme://host`.
@@ -83,10 +92,15 @@ class Finding:
 def inspect(page: str, gateway_ip: str) -> Finding:
     """Read one login page. Pure: no network, no settings."""
     finding = Finding()
-    finding.looks_like_login_page = "chap-id" in page or "username" in page.lower()
+    lower = page.lower()
+    finding.looks_like_login_page = any(
+        marker in lower
+        for marker in ("chap-id", "chap_id", "chap-challenge", "chap_challenge", "username")
+    )
 
-    chap_id = value_identified_by("chap-id", page)
-    challenge = value_identified_by("chap-challenge", page)
+    finding.redirect_url = meta_refresh_url(page)
+    chap_id, challenge = _chap_fields(page, finding.redirect_url)
+
     finding.chap_id = chap_id is not None
     if challenge is not None:
         try:
@@ -116,6 +130,24 @@ def inspect(page: str, gateway_ip: str) -> Finding:
 
     finding.candidates = _ranked_candidates(finding.urls, gateway_ip)
     return finding
+
+
+def _chap_fields(page: str, redirect_url: str | None) -> tuple[str | None, str | None]:
+    """The CHAP fields, from the form's inputs or from a redirect's query string.
+
+    The splash page has no inputs at all: one meta refresh carries the portal's
+    address and both CHAP fields in its query string, under the underscore
+    spelling. A login form carries them as inputs, under the hyphen one.
+    """
+    chap_id = value_identified_by("chap-id", page) or value_identified_by("chap_id", page)
+    challenge = value_identified_by("chap-challenge", page) or value_identified_by(
+        "chap_challenge", page
+    )
+    if chap_id is None or challenge is None:
+        redirect_id, redirect_challenge = challenge_from_url(redirect_url or "")
+        chap_id = chap_id if chap_id is not None else redirect_id
+        challenge = challenge if challenge is not None else redirect_challenge
+    return chap_id, challenge
 
 
 def _ranked_candidates(urls, gateway_ip: str) -> list[str]:
@@ -169,10 +201,15 @@ def render(finding: Finding, gateway_ip: str) -> list[str]:
         f"Challenge:  {'present, ' + str(finding.challenge_bytes) + ' bytes' if finding.chap_id else 'missing'}"
         + ("" if finding.unreachable_challenge is None else f" ({finding.unreachable_challenge})")
     )
-    lines.append(
-        "Form posts: "
-        + (finding.form_action or "nowhere — the page names no portal, so one has to be set")
-    )
+
+    named = finding.redirect_url is not None and _host(finding.redirect_url) != gateway_ip
+    if finding.form_action:
+        lines.append(f"Form posts: {finding.form_action}")
+    elif named:
+        lines.append("Form posts: nowhere — the page redirects to the portal instead:")
+        lines.append(f"  {finding.redirect_url}")
+    else:
+        lines.append("Form posts: nowhere — the page names no portal, so one has to be set")
 
     same_host = [(url, where) for url, where in finding.urls if _host(url) == gateway_ip]
     if same_host:
@@ -185,8 +222,11 @@ def render(finding: Finding, gateway_ip: str) -> list[str]:
         for candidate in finding.candidates:
             lines.append(f"  {candidate}")
         lines.append("")
-        lines.append("Set it with:")
-        lines.append(f'  dormwifi config set portal_fallback_url "{finding.candidates[0]}"')
+        if named:
+            lines.append("Nothing has to be set: the page itself sends the browser there.")
+        else:
+            lines.append("Set it with:")
+            lines.append(f'  dormwifi config set portal_fallback_url "{finding.candidates[0]}"')
     else:
         lines.append("")
         lines.append("No portal address appears anywhere on the page.")

@@ -122,6 +122,48 @@ class FormActionTests(unittest.TestCase):
         self.assertIsNone(scraper.form_action('<form action="">'))
 
 
+class MetaRefreshTests(unittest.TestCase):
+    def test_the_url_is_lifted_out_of_the_content_attribute(self):
+        page = (
+            '<meta http-equiv="refresh" '
+            'content="0; url=http://portal.example.test/login?serial=1">'
+        )
+        self.assertEqual(
+            scraper.meta_refresh_url(page), "http://portal.example.test/login?serial=1"
+        )
+
+    def test_single_quotes_and_a_quoted_url_still_read(self):
+        page = "<meta http-equiv='refresh' content='0; url=\"http://p.test/x\"'>"
+        self.assertEqual(scraper.meta_refresh_url(page), "http://p.test/x")
+
+    def test_other_meta_tags_are_skipped(self):
+        page = (
+            '<meta name="viewport" content="width=device-width">'
+            '<meta http-equiv="refresh" content="0; url=http://p.test/y">'
+        )
+        self.assertEqual(scraper.meta_refresh_url(page), "http://p.test/y")
+
+    def test_a_refresh_without_a_url_is_none(self):
+        self.assertIsNone(scraper.meta_refresh_url('<meta http-equiv="refresh" content="5">'))
+
+    def test_a_page_without_a_refresh_is_none(self):
+        self.assertIsNone(scraper.meta_refresh_url(GATEWAY_PAGE))
+
+
+class ChallengeFromUrlTests(unittest.TestCase):
+    def test_the_underscore_spelling_is_read(self):
+        url = "http://p.test/login?chap_id=\\375&chap_challenge=\\361\\315"
+        self.assertEqual(scraper.challenge_from_url(url), ("\\375", "\\361\\315"))
+
+    def test_the_hyphen_spelling_is_read_too(self):
+        url = "http://p.test/login?chap-id=\\044&chap-challenge=\\001\\002"
+        self.assertEqual(scraper.challenge_from_url(url), ("\\044", "\\001\\002"))
+
+    def test_a_url_without_chap_fields_gives_none(self):
+        self.assertEqual(scraper.challenge_from_url("http://p.test/login?serial=1"), (None, None))
+        self.assertEqual(scraper.challenge_from_url(""), (None, None))
+
+
 class EntityTests(unittest.TestCase):
     def test_entities_are_decoded(self):
         page = '<input name="dst" value="http://x.test/?a=1&amp;b=2">'
