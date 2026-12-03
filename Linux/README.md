@@ -99,6 +99,8 @@ way back to it.
 - **Hotspot network**: the networks NetworkManager has saved, so you point it at
   a renamed hotspot by picking it rather than typing it
 - the log, with the previous runs in it, and a button that opens the file
+- the **Version** row: the build this window is running, and the day it was
+  released
 
 If a systemd service or a terminal already holds the watcher, the window notices
 and becomes a viewer: it reads the status file and tails the log instead of
@@ -121,7 +123,20 @@ dormwifi uninstall    # stop doing that
 dormwifi config path  # where the settings file is
 dormwifi config show  # what is in it
 dormwifi config set interval 20
+dormwifi --version    # dormwifi 1.1.1 (released 2026-12-03)
 ```
+
+`status` opens with the same version line, the tray menu names the build just
+above **Quit**, and every session in the log starts with a banner carrying it:
+
+```text
+--- session started at 2026-12-03 10:50:59 · Dorm WiFi 1.1.1 (released 2026-12-03) ---
+```
+
+That banner is there for one reason: a window left running keeps executing the
+modules it loaded at startup. After an update the running build and the file on
+disk differ, and the version in the banner is what says so — the answer is to
+quit and reopen the window, not to rebuild anything.
 
 `install` writes `~/.config/systemd/user/nhannhtdormwifihack.service` and enables
 it. Reinstall with `--verbose` to have the service log every step rather than
@@ -258,13 +273,29 @@ directory:
 cd Linux && python3 -m unittest discover -s tests -t .
 ```
 
-210 tests, no network and no hotspot needed: the CHAP hashing against the same
-golden value the Swift tests use, the HTML field scraper, the status page reader,
-the order the login steps go out in against a scripted router, the DNS reply
-reader and the resolver that asks the router first, the settings file round trip,
-the log, the run lock, the route arithmetic, and the window's wiring. The window
-tests build the real window unmapped and read the labels back, and they skip
-themselves when there is no display.
+The suite runs with no network and no hotspot needed: the CHAP hashing against
+the same golden value the Swift tests use, the HTML field scraper, the status page
+reader, the order the login steps go out in against a scripted router, the DNS
+reply reader and the resolver that asks the router first, the settings file round
+trip, the log, the run lock, the route arithmetic, and the window's wiring. The
+window tests build the real window unmapped and read the labels back, and they
+skip themselves when there is no display.
+
+## Releasing
+
+The version and its release date live in one place, `dormwifi/__init__.py`, and
+are bumped together:
+
+```python
+__version__ = "1.1.1"
+__released__ = "2026-12-03"
+```
+
+Every surface reads `release_label()` — the window's **Version** row, the tray
+menu, `--version`, `status`, and the session banner in the log — so there is no
+second copy of the string to forget. A released build carries the day it went
+out, never today's date, or the same file read a month later would claim to be
+newer than it is.
 
 ## Licence
 

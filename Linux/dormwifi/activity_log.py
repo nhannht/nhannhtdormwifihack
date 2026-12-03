@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal
 
+from . import release_label
+
 Level = Literal["info", "success", "warning", "failure"]
 
 #: How much history to keep on disk, in bytes.
@@ -95,18 +97,29 @@ class ActivityLog:
         if self._file_path is not None:
             self._file_path.parent.mkdir(parents=True, exist_ok=True)
             if truncate_file:
-                header = f"--- session started at {dt.datetime.now()} ---\n"
+                header = self._banner()
                 self._file_path.write_text(header, encoding="utf-8")
             else:
                 # Keeping the file means it grows forever, so drop the oldest
                 # part of it now rather than letting one long-running install
                 # fill the disk a line at a time.
                 _trim(self._file_path, _LONGEST_KEPT_FILE)
-                header = f"\n--- session started at {dt.datetime.now()} ---\n"
+                header = "\n" + self._banner()
                 with self._file_path.open("a", encoding="utf-8") as stream:
                     stream.write(header)
 
     # MARK: - Writing
+
+    @staticmethod
+    def _banner() -> str:
+        """The line every session starts with: when, and which build.
+
+        The build is in here on purpose. A window left running for hours keeps
+        executing the modules it loaded at startup, so after an update the
+        banner is the only thing in the log that says the running code is older
+        than the file on disk — which is a restart, not a rebuild.
+        """
+        return f"--- session started at {dt.datetime.now():%Y-%m-%d %H:%M:%S} · Dorm WiFi {release_label()} ---\n"
 
     def log(self, level: Level, message: str) -> None:
         entry = LogEntry(date=dt.datetime.now(), level=level, message=message)

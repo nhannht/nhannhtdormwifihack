@@ -29,7 +29,7 @@ gi.require_version("Gdk", "4.0")
 # four names. The import is correct, and the window tests build the real window.
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402  # pyright: ignore[reportAttributeAccessIssue]
 
-from . import error_text  # noqa: E402
+from . import error_text, release_label  # noqa: E402
 from .activity_log import ActivityLog, LogEntry, entries_in_file  # noqa: E402
 from .login_engine import LoginEngine  # noqa: E402
 from .portal_client import PortalClient  # noqa: E402
@@ -183,12 +183,17 @@ class DormWiFiWindow(Gtk.ApplicationWindow):
         self._router_value = Gtk.Label(label="—", xalign=0, selectable=True)
         self._internet_value = Gtk.Label(label="—", xalign=0, selectable=True)
         self._safety_value = Gtk.Label(label="—", xalign=0, selectable=True)
+        # The running build, not the file on disk: a window that was started
+        # before an update still says the old version here, which is how you
+        # find out it needs restarting rather than rebuilding.
+        self._version_value = Gtk.Label(label=release_label(), xalign=0, selectable=True)
         for row, (title, value) in enumerate(
             (
                 ("Network", self._network_value),
                 ("Router", self._router_value),
                 ("Internet", self._internet_value),
                 ("Safety net", self._safety_value),
+                ("Version", self._version_value),
             )
         ):
             label = Gtk.Label(label=title, xalign=0)
@@ -315,7 +320,7 @@ class DormWiFiWindow(Gtk.ApplicationWindow):
     def _start_tray(self) -> None:
         """Ask the desktop for an icon, and carry on without one if it says no."""
         tray = TrayIcon(
-            title="Dorm WiFi",
+            title=f"Dorm WiFi {release_label()}",
             on_activate=self._show_window,
             on_secondary_activate=self._toggle_watcher,
             on_toggle=self._toggle_watcher,

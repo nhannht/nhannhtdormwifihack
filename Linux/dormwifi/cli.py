@@ -7,9 +7,10 @@ import json
 import signal
 import sys
 import time
+from typing import Callable
 from pathlib import Path
 
-from . import __version__, error_text, session_probe
+from . import error_text, release_label, session_probe
 from .activity_log import ActivityLog, LogEntry
 from .login_engine import LoginEngine
 from .network_probe import has_internet
@@ -67,7 +68,7 @@ class Console:
         print(text, flush=True)
 
     @staticmethod
-    def attach(log: ActivityLog, verbose: bool) -> callable:
+    def attach(log: ActivityLog, verbose: bool) -> Callable[[], None]:
         def printer(entry: LogEntry) -> None:
             if verbose or entry.level != "info":
                 Console.progress(_render(entry))
@@ -167,6 +168,7 @@ def command_status(options: argparse.Namespace) -> int:
         online = internet.result()
         answer = session.result()
 
+    Console.line(f"Version:   {release_label()}")
     Console.line(f"Router:    {settings.gateway_ip}")
     Console.line(f"Internet:  {'up' if online else 'down'}")
 
@@ -570,7 +572,7 @@ def build_parser() -> argparse.ArgumentParser:
             f"the session before it can expire. Settings live in {default_path()}."
         ),
     )
-    parser.add_argument("--version", action="version", version=f"dormwifi {__version__}")
+    parser.add_argument("--version", action="version", version=f"dormwifi {release_label()}")
     # Deliberately not `verbose` or `settings_path` here: `set_defaults` rewrites
     # the matching action objects, and those objects are shared with every
     # subparser through `parents`, so a subparser would then write its own

@@ -21,6 +21,24 @@ class LogFileTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.directory.cleanup()
 
+    def test_the_banner_says_which_build_wrote_the_file(self):
+        # A window started before an update keeps running the code it loaded, so
+        # the banner is what tells a person reading the log that the build is
+        # older than the files on disk.
+        from dormwifi import release_label
+
+        ActivityLog(file_path=self.path, truncate_file=True)
+        text = self.path.read_text(encoding="utf-8")
+        self.assertIn("session started at", text)
+        self.assertIn(release_label(), text)
+
+    def test_appending_a_session_keeps_the_prefix_trimming_relies_on(self):
+        # `_trim` finds the newest banner by this exact prefix. Changing the
+        # shape of the line would make it cut the file in the wrong place.
+        ActivityLog(file_path=self.path, truncate_file=False)
+        text = self.path.read_text(encoding="utf-8")
+        self.assertIn("--- session started at", text)
+
     def test_history_survives_a_restart(self):
         # The window is meant to be opened hours after something went wrong.
         first = ActivityLog(file_path=self.path, truncate_file=False)
@@ -79,7 +97,7 @@ class LogFileTests(unittest.TestCase):
     def test_a_line_with_no_level_still_parses(self):
         # The older builds wrote no level. Those lines are still worth reading.
         entry = LogEntry.parse_file_line("[16:57:55] logged in")
-        self.assertIsNotNone(entry)
+        assert entry is not None, "a line with no level should still parse"
         self.assertEqual(entry.level, "info")
         self.assertEqual(entry.message, "logged in")
 
@@ -100,7 +118,7 @@ class RunLockTests(unittest.TestCase):
         # Two watchers both post to /login the moment a session lapses, and the
         # router rejects the second for having too many sessions open.
         first = RunLock.acquire(self.path)
-        self.assertIsNotNone(first)
+        assert first is not None, "the first watcher should get the lock"
 
         self.assertIsNone(RunLock.acquire(self.path))
 

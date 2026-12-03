@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 import unittest
 
-from gi.repository import GLib
+from gi.repository import GLib  # pyright: ignore[reportAttributeAccessIssue]
 
 from dormwifi import tray
 from dormwifi.status_board import WatcherStatus
@@ -33,6 +33,18 @@ class FakeInvocation:
     def __init__(self) -> None:
         self.value: GLib.Variant | None = None
         self.error: str | None = None
+
+    @property
+    def variant(self) -> GLib.Variant:
+        """The value handed back, refusing to be None in the middle of an assertion.
+
+        Every test below reads the marshalled reply, and a handler that returned
+        nothing is a failure worth its own message rather than an
+        AttributeError on None three lines later.
+        """
+        if self.value is None:
+            raise AssertionError(f"the handler returned no value (error: {self.error!r})")
+        return self.value
 
     def return_value(self, value) -> None:
         self.value = value
@@ -98,6 +110,17 @@ class MenuTests(unittest.TestCase):
         entries = tray.menu_entries(signed_in(), running=True)
         self.assertEqual(entries[0].label, "Signed in, 12m 25s left")
         self.assertFalse(entries[0].enabled)
+
+    def test_the_build_is_named_above_quit(self):
+        from dormwifi import release_label
+
+        entries = tray.menu_entries(signed_in(), running=True)
+        labels = self.labels(entries)
+        # Above Quit, and not a button: it is a label, not an action.
+        self.assertEqual(labels[-2], f"Dorm WiFi {release_label()}")
+        self.assertEqual(labels[-1], "Quit")
+        version = next(entry for entry in entries if release_label() in entry.label)
+        self.assertFalse(version.enabled)
 
     def test_network_router_and_internet_are_all_there(self):
         labels = self.labels(tray.menu_entries(signed_in(), running=True))
@@ -165,26 +188,26 @@ class BusHandlerTests(unittest.TestCase):
 
         self.assertIsNone(invocation.error)
         self.assertIsNotNone(invocation.value)
-        self.assertEqual(invocation.value.get_type_string(), "(u(ia{sv}av))")
-        text = invocation.value.print_(True)
+        self.assertEqual(invocation.variant.get_type_string(), "(u(ia{sv}av))")
+        text = invocation.variant.print_(True)
         self.assertIn("Signed in, 12m 25s left", text)
         self.assertIn("Pause auto-connect", text)
         # Two output arguments: the revision, then the root node.
-        self.assertEqual(invocation.value.n_children(), 2)
+        self.assertEqual(invocation.variant.n_children(), 2)
 
     def test_get_group_properties_returns_one_row_per_item(self):
         invocation = self.call("GetGroupProperties", GLib.Variant("(aias)", ([1, 6], [])))
 
         self.assertIsNone(invocation.error)
-        self.assertEqual(invocation.value.get_type_string(), "(a(ia{sv}))")
-        rows = invocation.value.unpack()[0]
+        self.assertEqual(invocation.variant.get_type_string(), "(a(ia{sv}))")
+        rows = invocation.variant.unpack()[0]
         self.assertEqual([row[0] for row in rows], [1, 6])
 
     def test_get_property_answers_for_a_label(self):
         invocation = self.call("GetProperty", GLib.Variant("(is)", (6, "label")))
 
         self.assertIsNone(invocation.error)
-        self.assertEqual(invocation.value.unpack()[0], "Pause auto-connect")
+        self.assertEqual(invocation.variant.unpack()[0], "Pause auto-connect")
 
     def test_clicking_an_item_runs_its_callback(self):
         for item_id, expected in (
@@ -238,6 +261,7 @@ class BusHandlerTests(unittest.TestCase):
         value = self.subject._on_sni_property(
             None, None, tray.PATH_SNI, tray.INTERFACE_SNI, "ToolTip"
         )
+        assert value is not None, "ToolTip should always be answered"
         self.assertIn("12m 25s left", value.print_(True))
 
     def test_the_status_asks_for_attention_when_the_router_is_gone(self):
@@ -245,11 +269,12 @@ class BusHandlerTests(unittest.TestCase):
         value = self.subject._on_sni_property(
             None, None, tray.PATH_SNI, tray.INTERFACE_SNI, "Status"
         )
+        assert value is not None, "Status should always be answered"
         self.assertEqual(value.unpack(), "NeedsAttention")
 
     def test_the_menu_offers_no_controls_while_another_process_watches(self):
         self.subject.update(signed_in(), running=True, controlled=False)
-        text = self.call("GetLayout", GLib.Variant("(iias)", (0, -1, []))).value.print_(True)
+        text = self.call("GetLayout", GLib.Variant("(iias)", (0, -1, []))).variant.print_(True)
         self.assertIn("Watched by another process", text)
 
     def test_stopping_an_icon_that_never_started_is_harmless(self):

@@ -31,7 +31,11 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Gio, GLib  # noqa: E402  - after require_version
+# PyGObject fills gi.repository in at run time, so no static checker can see these
+# two names. The import is correct, and the tray tests export the real objects.
+from gi.repository import Gio, GLib  # noqa: E402  # pyright: ignore[reportAttributeAccessIssue]
+
+from . import release_label
 
 INTERFACE_SNI = "org.kde.StatusNotifierItem"
 INTERFACE_MENU = "com.canonical.dbusmenu"
@@ -59,6 +63,7 @@ _ITEM_SIGN_IN = 7
 _ITEM_SHOW = 8
 _ITEM_SEPARATOR_TWO = 9
 _ITEM_QUIT = 10
+_ITEM_VERSION = 11
 
 SNI_XML = """
 <node>
@@ -285,6 +290,10 @@ def menu_entries(status, running: bool, controlled: bool = True) -> list[MenuEnt
         MenuEntry(_ITEM_SIGN_IN, "Sign in now", enabled=controlled),
         MenuEntry(_ITEM_SHOW, "Show window"),
         MenuEntry(_ITEM_SEPARATOR_TWO, separator=True),
+        # The build, above Quit and disabled. The menu is what is reachable when
+        # the window is hidden, and "which version is this" gets asked exactly
+        # when something looks wrong.
+        MenuEntry(_ITEM_VERSION, f"Dorm WiFi {release_label()}", enabled=False),
         MenuEntry(_ITEM_QUIT, "Quit"),
     ]
 
@@ -354,6 +363,12 @@ class TrayIcon:
         try:
             self._connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         except GLib.Error:
+            return False
+
+        # `bus_get_sync` is typed as optional, and there is nothing to export
+        # without a bus. Checked once here so the registration below can use it
+        # without every line having to prove it again.
+        if self._connection is None:
             return False
 
         try:
